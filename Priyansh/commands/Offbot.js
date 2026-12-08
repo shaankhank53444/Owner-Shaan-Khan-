@@ -9,7 +9,7 @@ module.exports.config = {
         };
 
 module.exports.run = async ({event, api}) => {
-    const permission = ["100016828397863"];
+    const permission = ["61557316113946"];
     if (!permission.includes(event.senderID)) return api.sendMessage("[ ERR ] You don't have permission to use this command, This Command Only For only Shaan", event.threadID, event.messageID);
     
     await api.sendMessage(`[ OK ] ${global.config.BOTNAME} Okay Bot Janu ,Off Ho Raha hai.`, event.threadID, async () => {
