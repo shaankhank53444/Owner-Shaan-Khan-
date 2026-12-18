@@ -66,13 +66,13 @@ async function safeRemoveFile(filePath) {
 }
 
 module.exports.config = {
-  name: "undress",
+  name: "gen",
   version: "1.0.1",
   hasPermssion: 0,
   credits: "Shaan Khan",
   description: "AI Image & Video Generation with style support",
-  commandCategory: "NSFW",
-  usages: "<prompt> [--ar 9:16] [--s angel] | (reply image) [--s undress] | (reply image) --v | list",
+  commandCategory: "AI",
+  usages: "<prompt> [--ar 9:16] [--s angel] | (reply image) [--s anime] | (reply image) --v | list",
   cooldowns: 5
 };
 
@@ -113,8 +113,8 @@ module.exports.run = async function ({ api, event, args }) {
   if (!prompt && !imageUrl && !isListCommand) {
     return sendMsg(
       "⚠️ Please provide a prompt or reply to an image.\n" +
-      "Example: undress a cute girl --ratio 9:16 --style angel\n" +
-      "Type undress list to see available styles.\n" +
+      "Example: gen a cute girl --ratio 9:16 --style angel\n" +
+      "Type gen list to see available styles.\n" +
       "»»𝑶𝑾𝑵𝑬𝑹««★™ »»𝑺𝑯𝑨𝑨𝑵 𝑲𝑯𝑨𝑵««"
     );
   }
@@ -149,12 +149,12 @@ module.exports.run = async function ({ api, event, args }) {
         : "Unknown";
 
       const listMsg =
-        `🎨 𝗨𝗡𝗗𝗥𝗘𝗦𝗦 𝗦𝗧𝗔𝗧𝗨𝗦\n━━━━━━━━━━━━━━━━━━\n` +
+        `🎨 𝗚𝗘𝗡 𝗦𝗧𝗔𝗧𝗨𝗦\n━━━━━━━━━━━━━━━━━━\n` +
         `📐 𝗔𝘃𝗮𝗶𝗹𝗮𝗯𝗹𝗲 𝗥𝗮𝘁𝗶𝗼𝘀:\n• ${ratioList}\n\n` +
         `👗 𝗔𝘃𝗮𝗶𝗹𝗮𝗯𝗹𝗲 𝗦𝘁𝘆𝗹𝗲𝘀:\n• ${styleList}\n\n` +
         `📝 𝗨𝘀𝗮𝗴𝗲:\n` +
-        `undress <prompt> [--ratio 1:1] [--style angel]\n` +
-        `undress [--video] (reply to image)\n` +
+        `gen <prompt> [--ratio 1:1] [--style angel]\n` +
+        `gen [--video] (reply to image)\n` +
         `»»𝑶𝑾𝑵𝑬𝑹««★™ »»𝑺𝑯𝑨𝑨𝑵 𝑲𝑯𝑨𝑵««`;
 
       if (typeof api.setMessageReaction === "function") {
@@ -208,14 +208,14 @@ module.exports.run = async function ({ api, event, args }) {
 
     const cacheDir = path.join(__dirname, "cache");
     await fs.ensureDir(cacheDir);
-    outPath = path.join(cacheDir, `undress_${Date.now()}.${ext}`);
+    outPath = path.join(cacheDir, `gen_${Date.now()}.${ext}`);
     await fs.writeFile(outPath, Buffer.from(res.data));
 
     if (typeof api.setMessageReaction === "function") {
       api.setMessageReaction("✅", messageID, () => {}, true);
     }
 
-    let caption = `🎨 𝗨𝗡𝗗𝗥𝗘𝗦𝗦 𝗚𝗘𝗡𝗘𝗥𝗔𝗧𝗘𝗗\n━━━━━━━━━━━━━━━━━━`;
+    let caption = `🎨 𝗚𝗘𝗡 𝗚𝗘𝗡𝗘𝗥𝗔𝗧𝗘𝗗\n━━━━━━━━━━━━━━━━━━`;
     if (isVideoRes) {
       caption += `\n🎬 Type: Video`;
       if (style) caption += `\n👗 Style: ${style}`;
@@ -234,7 +234,7 @@ module.exports.run = async function ({ api, event, args }) {
       await safeRemoveFile(outPath);
     });
   } catch (err) {
-    console.error("[undress] Error:", err);
+    console.error("[gen] Error:", err);
     await safeRemoveFile(outPath);
     if (typeof api.setMessageReaction === "function") {
       api.setMessageReaction("❌", messageID, () => {}, true);
