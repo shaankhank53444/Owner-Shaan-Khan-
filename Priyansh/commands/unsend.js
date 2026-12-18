@@ -2,7 +2,7 @@ module.exports.config = {
         name: "uns",
         version: "1.0.1",
         hasPermssion: 0,
-        credits: "Shaan Mirai Team",
+        credits: "Mirai Team",
         description: "unsend message",
         commandCategory: "system",
         usages: "unsend",
