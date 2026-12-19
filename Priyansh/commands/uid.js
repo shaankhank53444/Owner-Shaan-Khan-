@@ -3,17 +3,11 @@ const path = require("path");
 const axios = require("axios");
 const { createCanvas, loadImage, registerFont } = require("canvas");
 
-const OWNER_CREDIT = "Inno Alt";
-
-function creditOk() {
-  return true;
-}
-
 module.exports.config = {
   name: "uid",
-  version: "2.2.0",
+  version: "2.2.1",
   hasPermssion: 0,
-  credits: Shaan Khan,
+  credits: "Shaan Khan",
   description: "Photo, naam aur UID ke sath aik chota cover card dikhata hai",
   commandCategory: "Info",
   usages: "uid (kisi ko reply karein, mention karein, ya apne liye istemal karein)",
@@ -43,7 +37,6 @@ try {
   console.log("[uid] font load error:", e);
 }
 
-// Bohot se fallbacks taake stylish / Bangla / normal naam sab render ho sakein
 const FONT = [
   ...EXTRA_FAMILIES,
   '"Noto Sans Bengali"',
@@ -61,11 +54,8 @@ const FONT = [
   "sans-serif"
 ].join(", ");
 
-module.exports.onLoad = function () {
-  if (!creditOk()) console.log("❌ [uid] Credit tabdeel kiya gaya tha, command band thi.");
-};
+module.exports.onLoad = function () {};
 
-// Naam ko maxWidth ke andar fit karein (font chhota karein, phir "..." se kaat dein)
 function fitName(ctx, name, maxWidth) {
   let size = 44;
   while (size > 22) {
@@ -74,7 +64,7 @@ function fitName(ctx, name, maxWidth) {
     size -= 2;
   }
   ctx.font = `bold ${size}px ${FONT}`;
-  const chars = Array.from(name); // khaas characters ke liye mehfooz
+  const chars = Array.from(name);
   while (chars.length > 1 && ctx.measureText(chars.join("") + "...").width > maxWidth) {
     chars.pop();
   }
@@ -143,10 +133,41 @@ async function makeCard(name, uid, picBuffer) {
   return canvas.toBuffer("image/png");
 }
 
+function getUserInfoAsync(api, uid) {
+  return new Promise((resolve) => {
+    if (typeof api.getUserInfo !== "function") return resolve(null);
+    if (api.getUserInfo.length >= 2) {
+      api.getUserInfo(uid, (err, data) => resolve(err ? null : data));
+    } else {
+      Promise.resolve(api.getUserInfo(uid))
+        .then((data) => resolve(data))
+        .catch(() => resolve(null));
+    }
+  });
+}
+
+async function fetchProfileBuffer(uid) {
+  const urls = [
+    `https://graph.facebook.com/${uid}/picture?height=300&width=300&access_token=6628568379%7Cc1e620fa708a1d5696fb991c1bde5662`,
+    `https://graph.facebook.com/${uid}/picture?type=large`
+  ];
+  for (const url of urls) {
+    try {
+      const res = await axios.get(url, {
+        responseType: "arraybuffer",
+        timeout: 15000
+      });
+      if (res.data && res.data.byteLength > 200) {
+        return Buffer.from(res.data);
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
 module.exports.run = async function ({ api, event }) {
   const { threadID, messageID, senderID, messageReply, mentions } = event;
 
-  // Priority: reply > mention > self
   let uid;
   if (messageReply && messageReply.senderID) {
     uid = String(messageReply.senderID);
@@ -156,37 +177,35 @@ module.exports.run = async function ({ api, event }) {
     uid = String(senderID);
   }
 
-  const imgPath = path.join(__dirname, "cache", `uid_${uid}_${Date.now()}.png`);
+  const cacheDir = path.join(__dirname, "cache");
+  const imgPath = path.join(cacheDir, `uid_${uid}_${Date.now()}.png`);
 
   try {
-    // Naam bilkul waisa hi jaisa account par hai (stylish / Bangla / normal)
-    const info = await new Promise((resolve, reject) => {
-      api.getUserInfo(uid, (err, data) => (err ? reject(err) : resolve(data)));
-    });
+    const info = await getUserInfoAsync(api, uid);
+    const u = info && (info[uid] || info[Number(uid)]);
+    const name = (u && (u.name || u.alternateName)) || `User ${uid}`;
 
-    const u = info && info[uid];
-    const name = (u && u.name) || "Unknown";
+    const picBuffer = await fetchProfileBuffer(uid);
+    if (!picBuffer) {
+      return api.sendMessage(uid, threadID, messageID);
+    }
 
-    // Profile picture
-    const picUrl = `https://graph.facebook.com/${uid}/picture?height=300&width=300&access_token=6628568379%7Cc1e620fa708a1d5696fb991c1bde5662`;
-    const res = await axios.get(picUrl, { responseType: "arraybuffer" });
+    const cardBuffer = await makeCard(name, uid, picBuffer);
 
-    // Card banayein
-    const cardBuffer = await makeCard(name, uid, Buffer.from(res.data));
+    await fs.ensureDir(cacheDir);
+    await fs.writeFile(imgPath, cardBuffer);
 
-    fs.ensureDirSync(path.dirname(imgPath));
-    fs.writeFileSync(imgPath, cardBuffer);
-
-    // Message body = SIRF UID
     return api.sendMessage(
       { body: uid, attachment: fs.createReadStream(imgPath) },
       threadID,
-      () => fs.removeSync(imgPath),
+      () => {
+        fs.remove(imgPath).catch(() => {});
+      },
       messageID
     );
   } catch (e) {
     console.log("uid error:", e);
-    if (fs.existsSync(imgPath)) fs.removeSync(imgPath);
-    return api.sendMessage("❌ Kuch ghalti ho gayi.", threadID, messageID);
+    fs.remove(imgPath).catch(() => {});
+    return api.sendMessage(uid, threadID, messageID);
   }
 };
