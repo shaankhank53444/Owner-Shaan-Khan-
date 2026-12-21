@@ -1,101 +1,246 @@
+const fs = require("fs-extra");
+const path = require("path");
 const axios = require("axios");
 const yts = require("yt-search");
 
-// Dynamic Base API Function (from sing.js)
-const getBaseApi = async () => {
-    try {
-        const nix = "https://raw.githubusercontent.com/aryannix/stuffs/master/raw/apis.json";
-        const configRes = await axios.get(nix);
-        let baseApi = configRes.data.api;
-        if (baseApi.endsWith("/")) baseApi = baseApi.slice(0, -1);
-        return baseApi;
-    } catch (e) {
-        return null;
-    }
-};
-
-async function getStreamFromURL(url, pathName) {
-    const response = await axios.get(url, { responseType: "stream" });
-    response.data.path = pathName;
-    return response.data;
-}
+// Jannat ki SavenNow API — direct file download endpoint
+const API_BASE = "https://yt-mian-amir.vercel.app";
+const DOWNLOAD_API = `${API_BASE}/api/file`;
+const MAX_BYTES = 24_000_000; // Messenger ki ~25MB limit se thora kam
 
 module.exports.config = {
     name: "song",
-    version: "2.5.0",
-    credits: "SHAAN-KHAN", 
+    version: "5.3.0",
     hasPermssion: 0,
-    cooldowns: 5,
-    description: "YouTube song downloader (Prefix & No Prefix)",
-    commandCategory: "media",
-    usages: "song [Song Name] / !song [Song Name]"
+    credits: "Shaan Khan",
+    description: "YouTube se MP3 Audio ya 360p Video download (SavenNow API)",
+    commandCategory: "Media",
+    usages: ".song [song name] | .song [song name] video | song [song name]",
+    cooldowns: 5
 };
 
-// --- Logic for Prefix & No Prefix ---
-module.exports.handleEvent = async function({ api, event }) {
-    if (!event.body) return;
-    const body = event.body.toLowerCase().trim();
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
-    // Check if it starts with 'song ' (without prefix)
-    if (body.startsWith("song ")) {
-        const query = event.body.slice(5).trim();
-        if (!query) return;
-        return this.run({ api, event, args: [query] });
-    }
-};
+function getFilenameFromResponse(response) {
+    const disposition = response.headers["content-disposition"] || "";
+    const filename = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i)?.[1];
+    if (!filename) return "";
 
-// --- Main Command Logic (Prefix and Shared) ---
-module.exports.run = async function({ api, args, event }) {
-    let searchMsg;
     try {
-        const query = args.join(" ");
-        if (!query) return api.sendMessage("❌ Gane ka naam ya link dein!", event.threadID, event.messageID);
-
-        searchMsg = await api.sendMessage("✅ Apki Request Jari Hai Please wait...", event.threadID);
-
-        let videoUrl = "";
-        let videoTitle = "";
-
-        // Check if direct link or search text
-        if (query.startsWith("https://") || query.startsWith("http://")) {
-            videoUrl = query;
-        } else {
-            const result = await yts(query);
-            if (!result.videos || !result.videos.length) {
-                if (searchMsg) api.unsendMessage(searchMsg.messageID);
-                return api.sendMessage("❌ Kuch nahi mila!", event.threadID, event.messageID);
-            }
-            videoUrl = result.videos[0].url;
-            videoTitle = result.videos[0].title;
-        }
-
-        // 1. Dynamic API Fetching
-        const baseApi = await getBaseApi();
-        if (!baseApi) throw new Error("Base API fetch failed.");
-
-        const apiUrl = `${baseApi}/play?url=${encodeURIComponent(videoUrl)}`;
-        const res = await axios.get(apiUrl);
-        
-        const downloadUrl = res.data.downloadUrl || res.data.link || res.data.data?.downloadUrl;
-        const title = videoTitle || res.data.title || "Song";
-
-        if (!downloadUrl) {
-            if (searchMsg) api.unsendMessage(searchMsg.messageID);
-            return api.sendMessage("⚠️ Error: Download link nahi mil saka!", event.threadID, event.messageID);
-        }
-
-        if (searchMsg) api.unsendMessage(searchMsg.messageID);
-
-        // 2. Stylish Info Message
-        await api.sendMessage(`🖤 Title: ${title}\n\n━━━━━━━━━━━━━\n✨ »»𝑶𝑾𝑵𝑬𝑹«« ★™\n👑 »»𝑺𝑯𝑨𝑨𝑵 𝑲𝑯𝑨𝑵««`, event.threadID);
-
-        // 3. Audio Attachment Direct Stream
-        const audioStream = await getStreamFromURL(downloadUrl, `${Date.now()}.mp3`);
-        return api.sendMessage({ attachment: audioStream }, event.threadID);
-
-    } catch (err) {
-        if (searchMsg) api.unsendMessage(searchMsg.messageID);
-        console.error(err);
-        return api.sendMessage("⚠️ Server respond nahi kar raha!", event.threadID, event.messageID);
+        return decodeURIComponent(filename.replace(/"/g, ""));
+    } catch (_) {
+        return filename.replace(/"/g, "");
     }
-};
+}
+
+function getExtensionFromResponse(response, fallback) {
+    const filename = getFilenameFromResponse(response);
+    const extension = path.extname(filename).slice(1).toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (extension) return extension;
+
+    const contentType = String(response.headers["content-type"] || "").toLowerCase();
+    if (contentType.includes("audio/mpeg")) return "mp3";
+    if (contentType.includes("audio/mp4") || contentType.includes("m4a")) return "m4a";
+    if (contentType.includes("ogg") || contentType.includes("opus")) return "opus";
+    if (contentType.includes("audio")) return "mp3";
+    if (contentType.includes("video")) return "mp4";
+
+    return fallback;
+}
+
+function extractYouTubeId(text) {
+    const match = String(text).match(
+        /(?:youtube\.com\/(?:watch\?(?:[^#\s]*&)*v=|shorts\/|live\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/
+    );
+    return match ? match[1] : null;
+}
+
+// Kuch bot frameworks callback nahi chalate, is liye timeout bhi rakha hai
+// taake command hamesha ke liye atak na jaye.
+function sendMessage(api, message, threadID, messageID = null, timeoutMs = 120000) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                resolve(null);
+            }
+        }, timeoutMs);
+
+        try {
+            const callback = (err, info) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (err) reject(err);
+                else resolve(info);
+            };
+
+            if (messageID) {
+                api.sendMessage(message, threadID, callback, messageID);
+            } else {
+                api.sendMessage(message, threadID, callback);
+            }
+        } catch (err) {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            }
+        }
+    });
+}
+
+function isValidMedia(buffer, format) {
+    if (!buffer || buffer.length < 12) return false;
+
+    const head = buffer.subarray(0, 64).toString("utf8").trimStart().toLowerCase();
+    if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("{")) {
+        return false;
+    }
+
+    if (format === "mp3") {
+        const hasId3 = buffer.subarray(0, 3).toString("ascii") === "ID3";
+        const hasFrameSync = buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
+        return hasId3 || hasFrameSync;
+    }
+
+    if (["360", "480", "720", "1080", "4k", "8k"].includes(format)) {
+        return buffer.subarray(4, 8).toString("ascii") === "ftyp";
+    }
+
+    return true;
+}
+
+async function downloadFromApi(videoUrl, format) {
+    const downloadUrl =
+        `${DOWNLOAD_API}?url=${encodeURIComponent(videoUrl)}&format=${format}`;
+
+    let lastError = null;
+
+    // API kabhi kabhi pehli dafa 502 de deti hai (serverless browser job).
+    // Is liye 4 dafa try karo; dusri try se pehle cache refresh kar do.
+    for (let attempt = 1; attempt <= 4; attempt++) {
+        try {
+            if (attempt > 1) {
+                await axios({
+                    url: `${API_BASE}/api/link?url=${encodeURIComponent(videoUrl)}&format=${format}&refresh=1`,
+                    method: "GET",
+                    headers: { "Accept": "application/json" },
+                    timeout: 300000,
+                    validateStatus: () => true
+                }).catch(() => null);
+            }
+
+            const response = await axios({
+                url: downloadUrl,
+                method: "GET",
+                responseType: "arraybuffer",
+                headers: {
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                    "Accept": "*/*"
+                },
+                timeout: 300000,
+                maxRedirects: 5,
+                maxContentLength: MAX_BYTES,
+                maxBodyLength: MAX_BYTES,
+                validateStatus: (status) => status >= 200 && status < 300
+            });
+
+            const buffer = Buffer.from(response.data);
+            const contentType = String(response.headers["content-type"] || "").toLowerCase();
+
+            if (contentType.includes("text/html") || contentType.includes("application/json")) {
+                throw new Error("API se file nahi mili, dobara try karo.");
+            }
+            if (!buffer.length) {
+                throw new Error("API ne khali file bheji, dobara try karo.");
+            }
+            if (!isValidMedia(buffer, format)) {
+                throw new Error("API ne ghalat file bheji, dobara try kar raha hun.");
+            }
+            if (buffer.length > MAX_BYTES) {
+                const tooBig = new Error("File 25MB se bari hai — koi chhoti video ya audio try karo.");
+                tooBig.code = "FILE_TOO_BIG";
+                throw tooBig;
+            }
+
+            return { response, buffer };
+        } catch (err) {
+            lastError = err;
+
+            const message = String(err?.message || "");
+            if (
+                err?.code === "FILE_TOO_BIG" ||
+                message.includes("maxContentLength") ||
+                message.includes("maxBodyLength")
+            ) {
+                const tooBig = new Error("File 25MB se bari hai — koi chhoti video ya audio try karo.");
+                tooBig.code = "FILE_TOO_BIG";
+                throw tooBig;
+            }
+
+            console.error(`[song] API attempt ${attempt} fail:`, err?.response?.status || "", message);
+            if (attempt < 4) await sleep(3000);
+        }
+    }
+
+    throw lastError || new Error("Download fail ho gaya, dobara try karo.");
+}
+
+function buildCaption(video, isVideo) {
+    const artist = video.author?.name || "Unknown";
+    const duration = video.timestamp ? `\n⏱ 𝗗𝘂𝗿𝗮𝘁𝗶𝗼𝗻: ${video.timestamp}` : "";
+
+    if (isVideo) {
+        // Video ke sath title touch
+        return (
+            `🎬 𝗩𝗜𝗗𝗘𝗢 (360p) — ${video.title}\n` +
+            `👤 𝗔𝗿𝘁𝗶𝘀𝘁: ${artist}${duration}\n\n` +
+            `»»𝑶𝑾𝑵𝑬𝑹««★™  »»𝑺𝑯𝑨𝑨𝑵 𝑲𝑯𝑨𝑵««🥀\n\n` +
+            `𝒀𝑬 𝑳𝑶 𝑩𝑨𝑩𝒀 𝑨𝑷𝑲𝑰 🎬 𝗩𝗜𝗗𝗘𝗢 (360p) 👈`
+        );
+    }
+
+    // Audio mein pehle title
+    return (
+        `🖤 𝗧𝗶𝘁𝗹𝗲: ${video.title}\n` +
+        `👤 𝗔𝗿𝘁𝗶𝘀𝘁: ${artist}${duration}\n\n` +
+        `»»𝑶𝑾𝑵𝑬𝑹««★™  »»𝑺𝑯𝑨𝑨𝑵 𝑲𝑯𝑨𝑵««🥀\n\n` +
+        `𝒀𝑬 𝑳𝑶 𝑩𝑨𝑩𝒀 𝑨𝑷𝑲𝑰 🎵 𝗔𝗨𝗗𝗜𝗢 (MP3) 👈`
+    );
+}
+
+async function executeSong({ api, event, rawQuery }) {
+    const { threadID } = event;
+    let input = String(rawQuery || "").trim();
+
+    if (!input) {
+        return sendMessage(
+            api,
+            "❌ Gaane ka naam likho!\n\n🎵 Audio: .song <song name>\n🎬 Video: .song <song name> video",
+            threadID,
+            null,
+            10000
+        );
+    }
+
+    let isVideo = false;
+    if (input.toLowerCase().endsWith(" video")) {
+        isVideo = true;
+        input = input.slice(0, -6).trim();
+    }
+
+    if (!input) {
+        return sendMessage(
+            api,
+            "❌ Gaane ka naam likho! Jaise: .song pasoori ya .song pasoori video",
+            threadID,
+            null,
+            10000
+        );
+    }
+
+    
