@@ -2,16 +2,15 @@ const fs = require("fs-extra");
 const path = require("path");
 const axios = require("axios");
 const yts = require("yt-search");
-const { Transform } = require("stream");
-const { pipeline } = require("stream/promises");
 
 // Jannat ki SavenNow API — direct file download endpoint
-const DOWNLOAD_API = "https://yt-mian-amir.vercel.app/api/file";
+const API_BASE = "https://yt-mian-amir.vercel.app";
+const DOWNLOAD_API = `${API_BASE}/api/file`;
 const MAX_BYTES = 24_000_000; // Messenger ki ~25MB limit se thora kam
 
 module.exports.config = {
     name: "gana",
-    version: "5.0.0",
+    version: "5.2.0",
     hasPermssion: 0,
     credits: "Shaan Khan",
     description: "YouTube se MP3 Audio ya 360p Video download (SavenNow API)",
@@ -20,19 +19,26 @@ module.exports.config = {
     cooldowns: 5
 };
 
-function getExtensionFromResponse(response, fallback) {
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getFilenameFromResponse(response) {
     const disposition = response.headers["content-disposition"] || "";
     const filename = disposition.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i)?.[1];
+    if (!filename) return "";
 
-    if (filename) {
-        try {
-            const cleanName = decodeURIComponent(filename.replace(/"/g, ""));
-            const extension = path.extname(cleanName).slice(1);
-            if (extension) return extension.toLowerCase().replace(/[^a-z0-9]/g, "");
-        } catch (_) {
-            // Filename decode na ho to content-type se extension le lo.
-        }
+    try {
+        return decodeURIComponent(filename.replace(/"/g, ""));
+    } catch (_) {
+        return filename.replace(/"/g, "");
     }
+}
+
+function getExtensionFromResponse(response, fallback) {
+    const filename = getFilenameFromResponse(response);
+    const extension = path.extname(filename).slice(1).toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (extension) return extension;
 
     const contentType = String(response.headers["content-type"] || "").toLowerCase();
     if (contentType.includes("audio/mpeg")) return "mp3";
@@ -51,13 +57,133 @@ function extractYouTubeId(text) {
     return match ? match[1] : null;
 }
 
-function sendMessage(api, message, threadID, messageID) {
+// Kuch bot frameworks callback nahi chalate, is liye timeout bhi rakha hai
+// taake command hamesha ke liye atak na jaye.
+function sendMessage(api, message, threadID, messageID, timeoutMs = 120000) {
     return new Promise((resolve, reject) => {
-        api.sendMessage(message, threadID, (err, info) => {
-            if (err) reject(err);
-            else resolve(info);
-        }, messageID);
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                resolve(null);
+            }
+        }, timeoutMs);
+
+        try {
+            api.sendMessage(message, threadID, (err, info) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (err) reject(err);
+                else resolve(info);
+            }, messageID);
+        } catch (err) {
+            if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            }
+        }
     });
+}
+
+function isValidMedia(buffer, format) {
+    if (!buffer || buffer.length < 12) return false;
+
+    const head = buffer.subarray(0, 64).toString("utf8").trimStart().toLowerCase();
+    if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("{")) {
+        return false;
+    }
+
+    if (format === "mp3") {
+        const hasId3 = buffer.subarray(0, 3).toString("ascii") === "ID3";
+        const hasFrameSync = buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
+        return hasId3 || hasFrameSync;
+    }
+
+    if (["360", "480", "720", "1080", "4k", "8k"].includes(format)) {
+        return buffer.subarray(4, 8).toString("ascii") === "ftyp";
+    }
+
+    return true;
+}
+
+async function downloadFromApi(videoUrl, format) {
+    const downloadUrl =
+        `${DOWNLOAD_API}?url=${encodeURIComponent(videoUrl)}&format=${format}`;
+
+    let lastError = null;
+
+    // API kabhi kabhi pehli dafa 502 de deti hai (serverless browser job).
+    // Is liye 3 dafa try karo; dusri try se pehle cache refresh kar do.
+    for (let attempt = 1; attempt <= 4; attempt++) {
+        try {
+            if (attempt > 1) {
+                await axios({
+                    url: `${API_BASE}/api/link?url=${encodeURIComponent(videoUrl)}&format=${format}&refresh=1`,
+                    method: "GET",
+                    headers: { "Accept": "application/json" },
+                    timeout: 300000,
+                    validateStatus: () => true
+                }).catch(() => null);
+            }
+
+            const response = await axios({
+                url: downloadUrl,
+                method: "GET",
+                responseType: "arraybuffer",
+                headers: {
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                    "Accept": "*/*"
+                },
+                timeout: 300000,
+                maxRedirects: 5,
+                maxContentLength: MAX_BYTES,
+                maxBodyLength: MAX_BYTES,
+                validateStatus: (status) => status >= 200 && status < 300
+            });
+
+            const buffer = Buffer.from(response.data);
+            const contentType = String(response.headers["content-type"] || "").toLowerCase();
+
+            if (contentType.includes("text/html") || contentType.includes("application/json")) {
+                throw new Error("API se file nahi mili, dobara try karo.");
+            }
+            if (!buffer.length) {
+                throw new Error("API ne khali file bheji, dobara try karo.");
+            }
+            if (!isValidMedia(buffer, format)) {
+                // API kabhi ad/redirect HTML ko mp3/mp4 keh kar bhej deti hai.
+                // Aisi file Messenger par nahi bhejni; refresh karke retry hoga.
+                throw new Error("API ne ghalat file bheji, dobara try kar raha hun.");
+            }
+            if (buffer.length > MAX_BYTES) {
+                const tooBig = new Error("File 25MB se bari hai — koi chhoti video ya audio try karo.");
+                tooBig.code = "FILE_TOO_BIG";
+                throw tooBig;
+            }
+
+            return { response, buffer };
+        } catch (err) {
+            lastError = err;
+
+            const message = String(err?.message || "");
+            if (
+                err?.code === "FILE_TOO_BIG" ||
+                message.includes("maxContentLength") ||
+                message.includes("maxBodyLength")
+            ) {
+                const tooBig = new Error("File 25MB se bari hai — koi chhoti video ya audio try karo.");
+                tooBig.code = "FILE_TOO_BIG";
+                throw tooBig;
+            }
+
+            console.error(`[gana] API attempt ${attempt} fail:`, err?.response?.status || "", message);
+            if (attempt < 4) await sleep(3000);
+        }
+    }
+
+    throw lastError || new Error("Download fail ho gaya, dobara try karo.");
 }
 
 module.exports.run = async function ({ api, event, args }) {
@@ -89,7 +215,6 @@ module.exports.run = async function ({ api, event, args }) {
 
     const cacheDir = path.join(__dirname, "cache");
     const cacheId = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    const sourcePath = path.join(cacheDir, `${cacheId}.download`);
     let cachePath = null;
     let processingMsg = null;
 
@@ -100,7 +225,8 @@ module.exports.run = async function ({ api, event, args }) {
             api,
             "✅ Apki Request Jari Hai Please Wait...",
             threadID,
-            messageID
+            messageID,
+            10000
         ).catch(() => null);
 
         // Agar user ne seedha YouTube link diya hai to search skip karo.
@@ -128,60 +254,18 @@ module.exports.run = async function ({ api, event, args }) {
         // Video = format=360 (Messenger 25MB limit ke liye low quality)
         // Audio = format=mp3
         const format = isVideo ? "360" : "mp3";
-        const downloadUrl =
-            `${DOWNLOAD_API}?url=${encodeURIComponent(video.url)}&format=${format}`;
-
-        const response = await axios({
-            url: downloadUrl,
-            method: "GET",
-            responseType: "stream",
-            headers: {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                "Accept": "*/*"
-            },
-            timeout: 300000,
-            maxRedirects: 5,
-            validateStatus: (status) => status >= 200 && status < 300
-        });
-
-        const contentType = String(response.headers["content-type"] || "").toLowerCase();
-        if (contentType.includes("text/html") || contentType.includes("application/json")) {
-            response.data.destroy();
-            throw new Error("API se file nahi mili, dobara try karo.");
-        }
+        const { response, buffer } = await downloadFromApi(video.url, format);
 
         const extension = getExtensionFromResponse(response, isVideo ? "mp4" : "mp3");
         cachePath = path.join(cacheDir, `${cacheId}.${extension}`);
+        await fs.writeFile(cachePath, buffer);
 
-        // Download ke doran hi size check — 24MB se bari file foran rok do.
-        let downloadedBytes = 0;
-        const sizeGuard = new Transform({
-            transform(chunk, _encoding, callback) {
-                downloadedBytes += chunk.length;
-                if (downloadedBytes > MAX_BYTES) {
-                    callback(new Error("FILE_TOO_BIG"));
-                    return;
-                }
-                callback(null, chunk);
-            }
-        });
-
-        try {
-            await pipeline(response.data, sizeGuard, fs.createWriteStream(sourcePath));
-        } catch (err) {
-            if (err.message === "FILE_TOO_BIG") {
-                throw new Error("File 25MB se bari hai — koi chhoti video ya audio try karo.");
-            }
-            throw err;
+        // Direct link par title API ke filename se le lo.
+        if (directId) {
+            const apiFilename = getFilenameFromResponse(response);
+            const apiTitle = path.basename(apiFilename, path.extname(apiFilename)).trim();
+            if (apiTitle) video.title = apiTitle;
         }
-
-        const fileSize = (await fs.stat(sourcePath)).size;
-        if (fileSize === 0) throw new Error("API ne khali file bheji, dobara try karo.");
-        if (fileSize > MAX_BYTES) {
-            throw new Error("File 25MB se bari hai — koi chhoti video ya audio try karo.");
-        }
-
-        await fs.move(sourcePath, cachePath, { overwrite: true });
 
         const typeLabel = isVideo ? "🎬 𝗩𝗜𝗗𝗘𝗢 (360p)" : "🎵 𝗔𝗨𝗗𝗜𝗢 (MP3)";
         const artist = video.author?.name || "Unknown";
@@ -207,15 +291,21 @@ module.exports.run = async function ({ api, event, args }) {
             errorText = `API error (${err.response.status}) — dobara try karo.`;
         }
 
-        await sendMessage(api, `❌ ${errorText}`, threadID, messageID).catch(() => null);
+        await sendMessage(api, `❌ ${errorText}`, threadID, messageID, 10000).catch(() => null);
     } finally {
         if (processingMsg?.messageID && typeof api.unsendMessage === "function") {
-            await new Promise((resolve) => {
-                api.unsendMessage(processingMsg.messageID, () => resolve());
-            }).catch(() => null);
+            await Promise.race([
+                new Promise((resolve) => {
+                    try {
+                        api.unsendMessage(processingMsg.messageID, () => resolve());
+                    } catch (_) {
+                        resolve();
+                    }
+                }),
+                sleep(3000)
+            ]).catch(() => null);
         }
 
-        await fs.remove(sourcePath).catch(() => null);
         if (cachePath) await fs.remove(cachePath).catch(() => null);
     }
 };
