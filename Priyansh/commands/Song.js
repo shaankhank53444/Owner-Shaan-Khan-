@@ -10,7 +10,7 @@ const MAX_BYTES = 24_000_000; // Messenger ki ~25MB limit se thora kam
 
 module.exports.config = {
     name: "song",
-    version: "5.3.0",
+    version: "5.3.1",
     hasPermssion: 0,
     credits: "Shaan Khan",
     description: "YouTube se MP3 Audio ya 360p Video download (SavenNow API)",
@@ -121,7 +121,7 @@ async function downloadFromApi(videoUrl, format) {
     let lastError = null;
 
     // API kabhi kabhi pehli dafa 502 de deti hai (serverless browser job).
-    // Is liye 4 dafa try karo; dusri try se pehle cache refresh kar do.
+    // Is liye 3 dafa try karo; dusri try se pehle cache refresh kar do.
     for (let attempt = 1; attempt <= 4; attempt++) {
         try {
             if (attempt > 1) {
@@ -159,88 +159,10 @@ async function downloadFromApi(videoUrl, format) {
                 throw new Error("API ne khali file bheji, dobara try karo.");
             }
             if (!isValidMedia(buffer, format)) {
+                // API kabhi ad/redirect HTML ko mp3/mp4 keh kar bhej deti hai.
+                // Aisi file Messenger par nahi bhejni; refresh karke retry hoga.
                 throw new Error("API ne ghalat file bheji, dobara try kar raha hun.");
             }
             if (buffer.length > MAX_BYTES) {
                 const tooBig = new Error("File 25MB se bari hai — koi chhoti video ya audio try karo.");
-                tooBig.code = "FILE_TOO_BIG";
-                throw tooBig;
-            }
-
-            return { response, buffer };
-        } catch (err) {
-            lastError = err;
-
-            const message = String(err?.message || "");
-            if (
-                err?.code === "FILE_TOO_BIG" ||
-                message.includes("maxContentLength") ||
-                message.includes("maxBodyLength")
-            ) {
-                const tooBig = new Error("File 25MB se bari hai — koi chhoti video ya audio try karo.");
-                tooBig.code = "FILE_TOO_BIG";
-                throw tooBig;
-            }
-
-            console.error(`[song] API attempt ${attempt} fail:`, err?.response?.status || "", message);
-            if (attempt < 4) await sleep(3000);
-        }
-    }
-
-    throw lastError || new Error("Download fail ho gaya, dobara try karo.");
-}
-
-function buildCaption(video, isVideo) {
-    const artist = video.author?.name || "Unknown";
-    const duration = video.timestamp ? `\n⏱ 𝗗𝘂𝗿𝗮𝘁𝗶𝗼𝗻: ${video.timestamp}` : "";
-
-    if (isVideo) {
-        // Video ke sath title touch
-        return (
-            `🎬 𝗩𝗜𝗗𝗘𝗢 (360p) — ${video.title}\n` +
-            `👤 𝗔𝗿𝘁𝗶𝘀𝘁: ${artist}${duration}\n\n` +
-            `»»𝑶𝑾𝑵𝑬𝑹««★™  »»𝑺𝑯𝑨𝑨𝑵 𝑲𝑯𝑨𝑵««🥀\n\n` +
-            `𝒀𝑬 𝑳𝑶 𝑩𝑨𝑩𝒀 𝑨𝑷𝑲𝑰 🎬 𝗩𝗜𝗗𝗘𝗢 (360p) 👈`
-        );
-    }
-
-    // Audio mein pehle title
-    return (
-        `🖤 𝗧𝗶𝘁𝗹𝗲: ${video.title}\n` +
-        `👤 𝗔𝗿𝘁𝗶𝘀𝘁: ${artist}${duration}\n\n` +
-        `»»𝑶𝑾𝑵𝑬𝑹««★™  »»𝑺𝑯𝑨𝑨𝑵 𝑲𝑯𝑨𝑵««🥀\n\n` +
-        `𝒀𝑬 𝑳𝑶 𝑩𝑨𝑩𝒀 𝑨𝑷𝑲𝑰 🎵 𝗔𝗨𝗗𝗜𝗢 (MP3) 👈`
-    );
-}
-
-async function executeSong({ api, event, rawQuery }) {
-    const { threadID } = event;
-    let input = String(rawQuery || "").trim();
-
-    if (!input) {
-        return sendMessage(
-            api,
-            "❌ Gaane ka naam likho!\n\n🎵 Audio: .song <song name>\n🎬 Video: .song <song name> video",
-            threadID,
-            null,
-            10000
-        );
-    }
-
-    let isVideo = false;
-    if (input.toLowerCase().endsWith(" video")) {
-        isVideo = true;
-        input = input.slice(0, -6).trim();
-    }
-
-    if (!input) {
-        return sendMessage(
-            api,
-            "❌ Gaane ka naam likho! Jaise: .song pasoori ya .song pasoori video",
-            threadID,
-            null,
-            10000
-        );
-    }
-
-    
+                tooBig.code = "
