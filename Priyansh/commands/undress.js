@@ -68,7 +68,7 @@ async function safeRemoveFile(filePath) {
 module.exports.config = {
   name: "gen",
   version: "1.0.1",
-  hasPermssion: 0,
+  hasPermssion: 2,
   credits: "Shaan Khan",
   description: "AI Image & Video Generation with style support",
   commandCategory: "AI",
@@ -77,7 +77,7 @@ module.exports.config = {
 };
 
 module.exports.run = async function ({ api, event, args }) {
-  const { threadID, messageID } = event;
+  const { threadID, messageID, senderID } = event;
 
   const sendMsg = (msg, attachment, cb) =>
     api.sendMessage(
@@ -85,6 +85,11 @@ module.exports.run = async function ({ api, event, args }) {
       threadID,
       cb || (() => {})
     );
+
+  const adminList = global?.config?.ADMINBOT || [];
+  if (!adminList.map(String).includes(String(senderID))) {
+    return sendMsg("🚫 Sirf bot admin hi is command ko use kar sakte hain.\n»»𝑶𝑾𝑵𝑬𝑹««★™ »»𝑺𝑯𝑨𝑨𝑵 𝑲𝑯𝑨𝑵««");
+  }
 
   let promptArgs = [];
   let ratio = null;
