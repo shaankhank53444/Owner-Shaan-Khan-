@@ -274,7 +274,7 @@ module.exports.run = async function ({ api, event, args }) {
             `🖤 𝗧𝗶𝘁𝗹𝗲: ${video.title}\n` +
             `👤 𝗔𝗿𝘁𝗶𝘀𝘁: ${artist}${duration}\n\n` +
             `»»𝑶𝑾𝑵𝑬𝑹««★™  »»𝑺𝑯𝑨𝑨𝑵 𝑲𝑯𝑨𝑵««🥀\n\n` +
-            `𝒀𝑬 𝑳𝑶 𝑩𝑨𝑩𝒀 𝑨𝑷𝑲𝑰 ${typeLabel} 👈`;
+            `𝒀𝑬 𝑳𝑶 𝑩𝑨𝑩𝒀 𝑨𝑷𝑲𝑰 ${typeLabel} `;
 
         if (isVideo) {
             // Video ke saath title text attach karke send karo
